@@ -1,91 +1,46 @@
 # WiseTask Semantic Search API
 
-Сервис семантического поиска по задачам и плагинам для WiseTask.
+Сервис строит эмбеддинги задач и плагинов с помощью `BAAI/bge-m3` и ищет похожие записи в PostgreSQL по косинусному расстоянию.
 
-API принимает сущности (tasks/plugins), строит для них эмбеддинги с помощью модели `BAAI/bge-m3` из `sentence-transformers`, сохраняет данные в SQLite и позволяет выполнять поиск по смыслу (cosine similarity).
+## Запуск
 
-## Возможности
-
-- Индексация задач: загрузка списка задач и сохранение эмбеддингов в SQLite.
-- Индексация плагинов: загрузка списка плагинов и сохранение эмбеддингов в SQLite.
-- Семантический поиск: поиск наиболее похожих задач/плагинов по текстовому запросу.
-- Docker-запуск: быстрый старт без установки окружения локально.
-
-## Запуск (Docker)
-
-Собрать образ и запустить контейнер:
+Укажи строку подключения PostgreSQL в `DATABASE_URL` и настрой публичный JWT-ключ. При запуске сервис применит SQL из `migrations/` и запишет применённые версии в `search_schema_migrations`. PostgreSQL должен иметь доступное расширение pgvector (0.8 или новее), а пользователь подключения должен иметь права на создание расширения, таблиц и индексов.
 
 ```bash
-cd wise-task-search
-docker buildx build --platform linux/amd64 -t wise-task-search .
-docker run -d --name wise-task-search --gpus all -p 8001:8001 semantic-search-api
-```
-
-После старта API будет доступен по адресу:
-
-- http://localhost:8001
-
-Примечание: при первом запуске модель может загружаться/инициализироваться некоторое время — это нормально.
-
-## Проверка работы
-
-### Health check
-
-```bash
+docker build -t wise-task-search .
+docker run --rm --name wise-task-search -p 8001:8001 -e DATABASE_URL -e JWT_ISSUER -e JWT_AUDIENCE wise-task-search
 curl http://localhost:8001/health
 ```
 
-Ожидаемый ответ:
+Контейнер должен иметь сетевой доступ к PostgreSQL по адресу из `DATABASE_URL`. Сервис использует локальную модель из `BGE_M3_MODEL_PATH` или каталога `bge_m3_model`, если он есть. В остальных случаях он загружает `BAAI/bge-m3` с Hugging Face или из локального кэша.
 
-```json
-{"status":"ok"}
-```
+## JWT
 
-## Быстрые примеры
+Помести публичный RSA-ключ сервиса авторизации в `keys/jwt-public.pem` или укажи путь внутри контейнера через `JWT_PUBLIC_KEY_PATH`. Файл можно примонтировать в контейнер в режиме чтения. Сервис требует ключ при запуске. Поддерживаются токены RS256 с обязательным `exp`. Если токены содержат `aud`, задай ожидаемое значение в `JWT_AUDIENCE`. Для проверки издателя задай `JWT_ISSUER`.
 
-### Индексация задач (bulk)
+Все маршруты `/api/v1/*` требуют `Authorization: Bearer <JWT>`. `/health` доступен без токена.
 
-```bash
-curl -X POST http://localhost:8001/tasks/bulk \
-  -H "Content-Type: application/json" \
-  -d '{
-    "tasks": [
-      { "id": "1", "name": "Задача про графы", "description": "описание", "category": "Graphs" }
-    ]
-  }'
-```
+## API
 
-### Поиск задач
+| Метод | Путь | Параметры |
+| --- | --- | --- |
+| GET | `/api/v1/task` | `query`, `page`, `size` |
+| GET | `/api/v1/plugin` | `query`, `page`, `size` |
+| POST | `/api/v1/task/bulk` | JSON-массив задач |
+| POST | `/api/v1/plugin/bulk` | JSON-массив плагинов |
+
+В bulk обязательны `id` (UUID) и `name`. Можно передать `description` и `category`, а для плагинов также `graph_type` и `plugin_type`. Повторная загрузка того же UUID обновляет запись. Ответ содержит количество принятых записей в поле `indexed`.
 
 ```bash
-curl -X POST http://localhost:8001/tasks/search \
-  -H "Content-Type: application/json" \
-  -d '{ "query": "поиск про графы", "top_k": 3 }'
+curl -X POST http://localhost:8001/api/v1/task/bulk \
+  -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d '[{"id":"3fa85f64-5717-4562-b3fc-2c963f66afa6","name":"Задача о паросочетаниях","category":"graph"}]'
+
+curl --get http://localhost:8001/api/v1/task \
+  -H "Authorization: Bearer $TOKEN" \
+  --data-urlencode 'query=паросочетания' \
+  --data 'page=0' --data 'size=10'
 ```
 
-### Индексация плагинов (bulk)
-
-```bash
-curl -X POST http://localhost:8001/plugins/bulk \
-  -H "Content-Type: application/json" \
-  -d '{
-    "plugins": [
-      {
-        "id": "p1",
-        "name": "Graph Builder",
-        "description": "строит граф",
-        "category": "Graphs",
-        "graphType": "DAG",
-        "pluginType": "builder"
-      }
-    ]
-  }'
-```
-
-### Поиск плагинов
-
-```bash
-curl -X POST http://localhost:8001/plugins/search \
-  -H "Content-Type: application/json" \
-  -d '{ "query": "построение графа", "top_k": 3 }'
-```
+Нумерация страниц начинается с 0. Размер страницы от 1 до 50, по умолчанию 10. Поиск возвращает `items`, `page`, `has_previous` и `has_next`.
