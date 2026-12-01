@@ -1,22 +1,19 @@
+import os
 import sys
+from typing import Annotated
 from pathlib import Path
 import uvicorn
-from fastapi import FastAPI
-from fastapi.middleware.cors import CORSMiddleware 
+from fastapi import APIRouter, Depends, FastAPI, Query
+from fastapi.middleware.cors import CORSMiddleware
 
 PACKAGE_DIR = Path(__file__).resolve().parent
 PROJECT_ROOT = PACKAGE_DIR.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from semantic_search_api.models import (
-    BulkIndexRequest,
-    PluginBulkIndexRequest,
-    PluginSearchRequest,
-    SearchRequest,
-    TaskWithScore,
-    PluginWithScore,
-)
+from semantic_search_api.auth import load_public_key, require_authenticated_user
+from semantic_search_api.migrate import apply_migrations
+from semantic_search_api.models import PluginIn, SearchPage, TaskIn
 from semantic_search_api.semantic import (
     SemanticPluginSearchService,
     SemanticTaskSearchService,
@@ -34,7 +31,7 @@ app.add_middleware(
         "https://wisetask.ru:82/graphql",
         "http://localhost:5173",
         "http://localhost:3000",
-        "http://localhost:3150"
+        "http://localhost:3150",
         "http://localhost:8080",
         "http://127.0.0.1:8080",
         "http://localhost:5173",
@@ -45,14 +42,16 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-storage = TaskStorage()
-storage.init_db()
+database_url = os.environ["DATABASE_URL"]
+storage = TaskStorage(database_url)
 semantic_service = SemanticTaskSearchService(storage)
 plugin_semantic_service = SemanticPluginSearchService(storage)
 
 
 @app.on_event("startup")
-def preload_model() -> None:
+def initialize_service() -> None:
+    load_public_key()
+    apply_migrations(database_url)
     warmup_model()
 
 
@@ -61,26 +60,35 @@ def health_check() -> dict:
     return {"status": "ok"}
 
 
-@app.post("/tasks/bulk")
-def bulk_index(request: BulkIndexRequest) -> dict:
-    semantic_service.bulk_index(request.tasks)
-    return {"indexed": len(request.tasks)}
+api = APIRouter(prefix="/api/v1", dependencies=[Depends(require_authenticated_user)])
+
+PageNumber = Annotated[int, Query(ge=0)]
+PageSize = Annotated[int, Query(ge=1, le=50)]
 
 
-@app.post("/tasks/search", response_model=list[TaskWithScore])
-def search_tasks(request: SearchRequest):
-    return semantic_service.search(request.query, request.top_k)
+@api.post("/task/bulk")
+def bulk_index(tasks: list[TaskIn]) -> dict:
+    semantic_service.bulk_index(tasks)
+    return {"indexed": len(tasks)}
 
 
-@app.post("/plugins/bulk")
-def bulk_index_plugins(request: PluginBulkIndexRequest) -> dict:
-    plugin_semantic_service.bulk_index(request.plugins)
-    return {"indexed": len(request.plugins)}
+@api.get("/task", response_model=SearchPage)
+def search_tasks(query: str, page: PageNumber = 0, size: PageSize = 10) -> SearchPage:
+    return semantic_service.search(query, page, size)
 
 
-@app.post("/plugins/search", response_model=list[PluginWithScore])
-def search_plugins(request: PluginSearchRequest):
-    return plugin_semantic_service.search(request.query, request.top_k)
+@api.post("/plugin/bulk")
+def bulk_index_plugins(plugins: list[PluginIn]) -> dict:
+    plugin_semantic_service.bulk_index(plugins)
+    return {"indexed": len(plugins)}
+
+
+@api.get("/plugin", response_model=SearchPage)
+def search_plugins(query: str, page: PageNumber = 0, size: PageSize = 10) -> SearchPage:
+    return plugin_semantic_service.search(query, page, size)
+
+
+app.include_router(api)
 
 
 if __name__ == "__main__":
