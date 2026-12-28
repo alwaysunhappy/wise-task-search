@@ -1,13 +1,13 @@
 import functools
 import os
 from pathlib import Path
-from typing import List
+from collections.abc import Callable
 import torch
 import numpy as np
 from sentence_transformers import SentenceTransformer
 
-from .models import PluginIn, PluginWithScore, TaskIn, TaskWithScore
-from .storage import PluginFromDB, TaskFromDB, TaskStorage
+from .models import PluginIn, SearchItem, SearchPage, TaskIn
+from .storage import TaskStorage
 
 DEFAULT_MODEL_NAME = "BAAI/bge-m3"
 
@@ -20,6 +20,10 @@ def _resolve_model_path() -> str:
     custom_model = os.getenv("BGE_M3_MODEL")
     if custom_model:
         return custom_model
+
+    bundled_model = Path(__file__).resolve().parent / "bge_m3_model"
+    if bundled_model.is_dir():
+        return str(bundled_model)
 
     return DEFAULT_MODEL_NAME
 
@@ -43,97 +47,50 @@ def encode_text(text: str) -> np.ndarray:
         embedding = embedding[0]
     return embedding.astype(np.float32)
 
-
-def cosine_similarity(query_vec: np.ndarray, doc_vec: np.ndarray) -> float:
-    if query_vec.size == 0 or doc_vec.size == 0:
-        return 0.0
-    return float(np.dot(query_vec, doc_vec))
+def search_page(
+    query: str,
+    page: int,
+    size: int,
+    search: Callable[[np.ndarray, int, int], list[dict]],
+) -> SearchPage:
+    query = query.strip()
+    rows = search(encode_text(query), size + 1, page * size) if query else []
+    return SearchPage(
+        items=[SearchItem(**row) for row in rows[:size]],
+        page=page,
+        has_previous=page > 0,
+        has_next=len(rows) > size,
+    )
 
 
 class SemanticTaskSearchService:
     def __init__(self, storage: TaskStorage):
         self.storage = storage
 
-    def index_task(self, task: TaskIn) -> None:
-        text = "\n".join(
-            filter(None, [task.name, task.description or "", task.category or ""])
-        )
-        embedding = encode_text(text)
-        self.storage.upsert_task(task, embedding)
-
-    def bulk_index(self, tasks: List[TaskIn]) -> None:
+    def bulk_index(self, tasks: list[TaskIn]) -> None:
+        entries = []
         for task in tasks:
-            self.index_task(task)
+            text = "\n".join(filter(None, [task.name, task.description, task.category]))
+            entries.append((task, encode_text(text)))
+        self.storage.upsert_tasks(entries)
 
-    def search(self, query: str, top_k: int = 3) -> List[TaskWithScore]:
-        if not query or not query.strip():
-            return []
-
-        query_vec = encode_text(query)
-        tasks: List[TaskFromDB] = self.storage.get_all_tasks()
-
-        scored_tasks: List[TaskWithScore] = []
-        for task in tasks:
-            score = cosine_similarity(query_vec, task.embedding)
-            scored_tasks.append(
-                TaskWithScore(
-                    id=task.id,
-                    name=task.name,
-                    description=task.description,
-                    category=task.category,
-                    score=score,
-                )
-            )
-
-        scored_tasks.sort(key=lambda t: t.score, reverse=True)
-        return scored_tasks[: max(top_k, 0)]
+    def search(self, query: str, page: int, size: int) -> SearchPage:
+        return search_page(query, page, size, self.storage.search_tasks)
 
 
 class SemanticPluginSearchService:
     def __init__(self, storage: TaskStorage):
         self.storage = storage
 
-    def index_plugin(self, plugin: PluginIn) -> None:
-        text = "\n".join(
-            filter(
-                None,
-                [
-                    plugin.name,
-                    plugin.description or "",
-                    plugin.category or "",
-                    plugin.graphType or "",
-                    plugin.pluginType or "",
-                ],
-            )
-        )
-        embedding = encode_text(text)
-        self.storage.upsert_plugin(plugin, embedding)
-
-    def bulk_index(self, plugins: List[PluginIn]) -> None:
+    def bulk_index(self, plugins: list[PluginIn]) -> None:
+        entries = []
         for plugin in plugins:
-            self.index_plugin(plugin)
+            fields = [
+                plugin.name, plugin.description, plugin.category,
+                plugin.graph_type, plugin.plugin_type,
+            ]
+            entries.append((plugin, encode_text("\n".join(filter(None, fields)))))
+        self.storage.upsert_plugins(entries)
 
-    def search(self, query: str, top_k: int = 3) -> List[PluginWithScore]:
-        if not query or not query.strip():
-            return []
-
-        query_vec = encode_text(query)
-        plugins: List[PluginFromDB] = self.storage.get_all_plugins()
-
-        scored_plugins: List[PluginWithScore] = []
-        for plugin in plugins:
-            score = cosine_similarity(query_vec, plugin.embedding)
-            scored_plugins.append(
-                PluginWithScore(
-                    id=plugin.id,
-                    name=plugin.name,
-                    description=plugin.description,
-                    category=plugin.category,
-                    graphType=plugin.graph_type,
-                    pluginType=plugin.plugin_type,
-                    score=score,
-                )
-            )
-
-        scored_plugins.sort(key=lambda p: p.score, reverse=True)
-        return scored_plugins[: max(top_k, 0)]
+    def search(self, query: str, page: int, size: int) -> SearchPage:
+        return search_page(query, page, size, self.storage.search_plugins)
