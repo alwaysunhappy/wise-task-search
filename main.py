@@ -3,6 +3,7 @@ import sys
 from typing import Annotated
 from pathlib import Path
 import uvicorn
+from psycopg.conninfo import make_conninfo
 from fastapi import APIRouter, Depends, FastAPI, Query
 from fastapi.middleware.cors import CORSMiddleware
 
@@ -21,7 +22,7 @@ from semantic_search_api.semantic import (
 )
 from semantic_search_api.storage import TaskStorage
 
-app = FastAPI(title="WiseTask Semantic Search API")
+app = FastAPI(title=os.getenv("SEARCH_APP_NAME", "WiseTask Semantic Search API"))
 
 app.add_middleware(
     CORSMiddleware,
@@ -42,7 +43,13 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-database_url = os.environ["DATABASE_URL"]
+database_url = os.getenv("DATABASE_URL") or make_conninfo(
+    host=os.getenv("SEARCH_DB_HOST", "wise-task-db"),
+    port=os.getenv("SEARCH_DB_PORT", "5432"),
+    dbname=os.getenv("SEARCH_DB", "wise_task_search"),
+    user=os.getenv("SEARCH_DB_USER", "wise_task_search"),
+    password=os.environ["SEARCH_DB_PASSWORD"],
+)
 storage = TaskStorage(database_url)
 semantic_service = SemanticTaskSearchService(storage)
 plugin_semantic_service = SemanticPluginSearchService(storage)
@@ -92,4 +99,4 @@ app.include_router(api)
 
 
 if __name__ == "__main__":
-    uvicorn.run("semantic_search_api.main:app", host="0.0.0.0", port=8001)
+    uvicorn.run("semantic_search_api.main:app", host="0.0.0.0", port=int(os.getenv("SEARCH_PORT", "8005")))

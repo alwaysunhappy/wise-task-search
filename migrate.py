@@ -17,13 +17,13 @@ def apply_migrations(database_url: str) -> None:
             """)
         applied = {
             version for (version,) in
-        conn.execute("SELECT version FROM search_schema_migrations")
-    }
-    for migration in sorted(MIGRATIONS_DIR.glob("*.sql")):
-        if migration.name in applied:
-            continue
-        conn.execute(migration.read_text(encoding="utf-8"))
-        conn.execute(
-            "INSERT INTO search_schema_migrations (version) VALUES (%s)",
-            (migration.name,),
-        )
+            conn.execute("SELECT version FROM search_schema_migrations")
+        }
+        for migration in sorted(MIGRATIONS_DIR.glob("*.sql")):
+            if migration.name in applied:
+                continue
+            conn.execute(migration.read_text(encoding="utf-8"))
+            conn.execute(
+                "INSERT INTO search_schema_migrations (version) VALUES (%s)",
+                (migration.name,),
+            )

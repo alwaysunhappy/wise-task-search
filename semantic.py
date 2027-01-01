@@ -32,7 +32,14 @@ def _resolve_model_path() -> str:
 def _load_model() -> SentenceTransformer:
     model_id = _resolve_model_path()
     device = "cuda" if torch.cuda.is_available() else "cpu"
-    return SentenceTransformer(model_id, device=device)
+    dim = int(os.getenv("EMBEDDING_DIM", "1024"))
+    if dim != 1024:
+        raise ValueError("EMBEDDING_DIM must match the database schema vector(1024)")
+    model = SentenceTransformer(model_id, device=device)
+    actual = model.get_sentence_embedding_dimension()
+    if actual != dim:
+        raise ValueError(f"Model produces {actual} dimensions, expected {dim}")
+    return model
 
 
 def warmup_model() -> SentenceTransformer:
